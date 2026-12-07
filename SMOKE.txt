@@ -1,0 +1,8 @@
+
+  Live Mix Assistant PC v1.0.0
+  멀티트랙(ASIO/WDM) 분석기 — 이 창을 닫으면 프로그램이 종료됩니다.
+
+09:47:51 PortAudio: PortAudio V19.7.0-devel, revision unknown · libportaudio64bit-asio.dll
+09:47:51 호스트 API: MME, Windows DirectSound, ASIO, Windows WASAPI, Windows WDM-KS
+09:47:51 ASIO 지원: 예
+09:47:51   입력 [DEMO] 🧪 데모 멀티트랙 (가상 8트랙 밴드) · 8ch · 48000Hz
