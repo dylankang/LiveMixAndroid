@@ -1,0 +1,81 @@
+# Live Mix Assistant PC (Windows · ASIO/WDM 멀티트랙) → LiveMixPC.exe → pc-build 브랜치
+name: PC App (Windows exe)
+
+on:
+  push:
+    branches: [main]
+    paths: ['pc/**', 'web/**', '.github/workflows/pc-build.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pc-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build web UI (offline bundle)
+        run: |
+          cd web
+          npm install --no-audit --no-fund
+          npx vite build --mode app
+          rm -rf ../pc/web && mkdir -p ../pc/web
+          cp -r dist/. ../pc/web/
+          cp node_modules/mqtt/dist/mqtt.min.js ../pc/web/mqtt.min.js
+          rm -f ../pc/web/sw.js ../pc/web/_headers
+          test -s ../pc/web/index.html
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python packages
+        run: python -m pip install --upgrade pip numpy sounddevice pyinstaller pillow
+
+      - name: Build LiveMixPC.exe
+        run: |
+          VER=$(grep -E '^VERSION = ' pc/livemix_pc.py | cut -d'"' -f2)
+          echo "VER=$VER" >> $GITHUB_ENV
+          pyinstaller --noconfirm --onefile --console --name LiveMixPC \
+            --icon web/public/icon-512.png \
+            --add-data "pc/web;web" \
+            --collect-all _sounddevice_data \
+            pc/livemix_pc.py
+          ls -la dist
+
+      - name: Smoke test (ASIO DLL · host APIs · devices)
+        run: ./dist/LiveMixPC.exe --list | tee smoke.txt
+
+      - name: Publish to pc-build branch
+        run: |
+          set -e
+          mkdir out
+          cp dist/LiveMixPC.exe out/LiveMixPC.exe
+          cp dist/LiveMixPC.exe "out/LiveMixPC-v${VER}.exe"
+          cp pc/README.md out/README.md
+          cp smoke.txt out/SMOKE.txt
+          echo "version=${VER}" > out/BUILD.txt
+          echo "commit=${GITHUB_SHA}" >> out/BUILD.txt
+          echo "built=$(date -u +%FT%TZ)" >> out/BUILD.txt
+          cd out
+          git init -q
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git checkout -q -b pc-build
+          git add -A
+          git commit -q -m "LiveMixPC v${VER} (${GITHUB_SHA::7})"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" pc-build

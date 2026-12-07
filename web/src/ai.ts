@@ -79,6 +79,63 @@ const NO_FORCED_ADVICE = `- 너의 목적은 무조건 지적할 거리를 찾�
 - 만약 입력된 WAV 오디오가 이미 마스터링된 일반 발매 음반(Commercial Release)처럼 각 악기의 컴프레션, 스테레오 밸런스, 대역별 밀도가 안정적으로 다듬어져 있거나, 현재 라이브 믹스 밸런스가 장르 특성에 맞게 충분히 좋다면 절대 억지로 트집을 잡지 마라.
 - 조언할 뚜렷한 결함이 없다면 가장 높은 '세밀함(적극적)' 민감도에서도 mix_status를 'GOOD_BALANCE'로 두고 web_detailed_advices와 hud_short_advices에 빈 배열([])을 반환하라. 억지로 EQ를 1~2dB 깎으라고 지어내는 것은 오답이다.`;
 
+/** 🎛️ PC 멀티트랙 모드 프롬프트 — 오디오 없이 트랙별 분석 수치(텍스트)만으로 편성 예측 → 장르 → 믹스 평가 → 조언.
+ *  tap: 'post' = 트랙 레벨이 페이더를 반영(밸런스 비교 가능) · 'pre' = 게인 직후(밸런스 비교 불가, 게인·톤·마스킹 위주) */
+export function buildMultiPrompt(level: Sensitivity, tap: 'post' | 'pre'): string {
+  const cats = CATEGORIES.join(', ');
+  const max = SENS_MAX[level];
+  return `너는 라이브 FOH 와 스튜디오 믹싱을 모두 해 본 시니어 음향 엔지니어다. 지금은 콘솔의 멀티트랙을 트랙별로 분석한 수치(텍스트)만 받는다 — 오디오는 없다.
+트랙 이름(엔지니어가 적은 악기·채널 이름)과 수치로 밴드 편성과 장르를 먼저 추정하고, 믹스 상태를 평가한 뒤 꼭 필요한 조언만 한다.
+
+[최우선 규칙 1 — hud_short_advices 각 항목의 형식]
+\`[트랙 이름] 분류:내용\`
+- [트랙 이름] 은 입력 tracks[].track 에 있는 이름을 글자 그대로 써라 (없는 이름·악기 지어내기 금지, 대역명 금지). 여러 트랙에 같은 조치면 대표 트랙 하나 또는 [마스터].
+- 분류는 반드시 다음 중 하나만: ${cats}
+- 내용: EQ 는 주파수 + 지금보다 몇 dB (\`EQ:250Hz -3dB\`) · Level·센드·스레숄드·게인은 지금 대비 ± dB (\`Level:+2dB\`, \`Comp:스레숄드 -4dB\`) · 그 밖(HPF 주파수·레시오·어택·릴리즈)은 목표 수치 + 방향 화살표 (\`HPF:120Hz ↑\`, \`Comp:어택 30ms ↑\`, \`Pan:L30 ←\`)
+- 한 줄 길이: 한글 기준 ${MAX_LINE_CHARS}자 이내 (G2 안경 HUD 한 줄)
+
+입력 JSON:
+- sensitivityLevel: 조언 민감도 (1 필수만 · 2 중간 · 3 세밀함)
+- multitrack.tap: ${tap === 'post' ? 'post = 트랙 레벨이 콘솔 페이더를 반영한 포스트페이더 신호 → 트랙 간 레벨 비교로 밸런스를 판단할 수 있다' : 'pre = 게인 직후 프리페이더 신호 → 트랙 레벨 차이는 믹스 밸런스가 아니다. 페이더 레벨 조언은 하지 말고 게인·헤드룸, 톤(EQ/HPF), 다이내믹, 트랙 간 주파수 겹침 위주로 조언하라'}
+- multitrack.tracks[] (최근 windowSec 초): track(이름), inputCh, activePct(연주 중인 시간 %), playingLevelDb(연주 중 평균 RMS dBFS), relToLoudestDb(가장 큰 연주 트랙 대비 dB), peakDb, crestDb(피크-RMS, 작으면 많이 눌림), bandsRelDb(트랙 안 6밴드 상대 레벨: Sub 20-60, Low 60-250, Low-Mid 250-500, Mid 500-2k, High-Mid 2k-6k, High 6k-16k Hz), centroidHz(밝기), attacksPerSec(타격·어택 빈도), below80HzRelDb(80Hz 아래 비중 — 베이스·킥이 아닌데 높으면 HPF 후보), above8kHzRelDb(공기·치찰 대역 비중), sustainedResonanceHz(같은 주파수가 계속 튀는 공진·링잉 후보 — 하울링 위험), clipSeconds(0dBFS 근처 피크가 난 초 수)
+- multitrack.masking[]: 두 트랙이 같은 주력 대역을 비슷한 레벨로 차지하는 마스킹 후보 (a, b, band, levelA, levelB)
+- bands/features/tempo/longTerm: 모니터 신호(트랙 합 또는 메인 L/R) 전체의 분석 — 장르·템포 판단 참고용
+- currentDisplay(현재 HUD 표시 중), cooldownList(쿨다운 중) — 같은 트랙·같은 항목은 다시 지적하지 마라
+
+[1단계 — 편성 예측과 장르]
+- ensemble_prediction: 트랙 이름 + 실제로 연주 중인 트랙(activePct) + 수치로 편성을 한국어 한 줄로 추정하라. 예) "5인조 밴드: 드럼(킥·스네어·하이햇·탐2·오버헤드2) · 베이스 DI · 일렉기타 2 · 건반 · 메인보컬 + 코러스 2"
+- detected_genre / genre_reasoning: 편성, 템포(tempo), 어택 빈도, 스펙트럼으로 추정한 장르와 근거 (오디오가 없으니 근거를 수치로 말하라)
+- detected_active_sources: 지금 실제로 연주 중인 트랙 이름 (activePct 가 낮거나 레벨이 거의 없는 트랙은 빼라)
+
+[2단계 — 트랙별 진단 (수치 근거로)]
+${tap === 'post' ? `- 레벨 밸런스가 1순위: 연주 중(activePct 높음)인데 relToLoudestDb 가 장르 문맥보다 지나치게 낮아 묻힌 트랙을 찾아 \`[트랙] Level:+NdB\` 로 가장 먼저 조언하라 (보통 +2~+6dB). 혼자 튀는 트랙은 Level:-NdB.` : `- 게인·헤드룸이 1순위: clipSeconds>0 또는 peakDb 가 -1dBFS 이상이면 게인을 낮추고, 연주 중인데 playingLevelDb 가 -45dBFS 아래로 너무 작으면 게인을 올리라고 하라.`}
+- 마스킹: masking 후보는 덜 중요한 쪽 트랙의 그 대역을 EQ 로 깎는 조언을 우선 (예: 킥-베이스 Low 겹침 → 베이스 100Hz 근처 -2~3dB 또는 킥 60Hz 강조)
+- 공진: sustainedResonanceHz 가 있으면 그 트랙에 좁은 EQ 컷 (하울링 위험) — 보컬·어쿠스틱 계열은 특히 중요
+- HPF: 베이스·킥·플로어탐이 아닌 트랙의 below80HzRelDb 가 -15dB 보다 크면 HPF ↑
+- 다이내믹: 보컬·베이스의 crestDb 가 매우 크면(약 18dB 이상) Comp, 드럼이 아닌데 너무 작으면(약 6dB 이하) 과압축 의심
+- 드럼은 개별 트랙(킥·스네어·탐 등) 이름으로 지목하라. [드럼버스] 같은 묶음은 트랙에 있을 때만.
+
+[3단계 — 믹스 평가]
+${NO_FORCED_ADVICE.replace(/입력된 WAV 오디오가/, '트랙 수치가')}
+- mix_checklist 에 "항목: 양호|개선 — 근거(트랙 이름 + 수치)" 로 ${tap === 'post' ? '레벨 밸런스·묻힌 트랙' : '게인·헤드룸'} / 마스킹 / 공진·하울링 위험 / HPF·저역 정리 / 다이내믹 / 고역·치찰 을 평가하라.
+- mix_status: GOOD_BALANCE | MINOR_ISSUES | NEEDS_CORRECTION — 손댈 '개선' 항목이 있으면 GOOD_BALANCE 금지.
+
+[현재 선택된 민감도별 조언 기준: ${level}단계 ${SENS_LABEL[level]}]
+${SENS_RULES[level]}
+
+출력 형식(엄수) — 아래 키를 이 순서대로 가진 JSON 객체 하나만 출력하라. 마크다운·설명 금지.
+{
+  "ensemble_prediction": "편성 추정 한 줄",
+  "detected_genre": "장르/세부 스타일",
+  "genre_reasoning": "근거 (한국어 1~2문장, 수치 근거)",
+  "detected_active_sources": ["연주 중인 트랙 이름"],
+  "mix_checklist": ["항목: 양호|개선 — 근거"],
+  "mix_status": "GOOD_BALANCE | MINOR_ISSUES | NEEDS_CORRECTION",
+  "web_detailed_advices": ["hud_short_advices 와 같은 순서·같은 개수. 각 2~3문장: ① 근거 수치(트랙·Hz·dB) ② 콘솔에서 만질 방법 ③ 확인할 점. 없으면 []"],
+  "hud_short_advices": ["[트랙 이름] 분류:내용 (0~${max}개, 중요한 순서, 없으면 [])"]
+}`;
+}
+
 /** level = 조언 민감도 3단계. 로컬 dB 필터 없이 매 주기 호출되며, 조언 기준은 AI 가 단계에 맞춰 스스로 조절한다.
  *  hasAudio = 최근 N초 WAV 를 함께 보낼 때(Gemini) → JSON 응답 '장르 확정 → 믹스 완성도 평가 → 조언(0~4줄)' */
 export function buildSystemPrompt(level: Sensitivity, hasAudio = false, audio: AudioDesc = DEFAULT_AUDIO): string {
@@ -268,11 +325,19 @@ export const ADVICE_SCHEMA = {
   propertyOrdering: ['detected_genre', 'genre_reasoning', 'detected_active_sources', 'mix_checklist', 'mix_status', 'web_detailed_advices', 'hud_short_advices'],
 } as const;
 
+/** 🎛️ 멀티트랙 모드 스키마: 편성 예측이 맨 앞 */
+export const MULTI_SCHEMA = {
+  ...ADVICE_SCHEMA,
+  properties: { ensemble_prediction: { type: 'STRING' }, ...ADVICE_SCHEMA.properties },
+  required: ['ensemble_prediction', ...ADVICE_SCHEMA.required],
+  propertyOrdering: ['ensemble_prediction', ...ADVICE_SCHEMA.propertyOrdering],
+};
+
 /** 구조화 출력(responseSchema)을 지원하지 않는 모델이 돌려주는 400 오류인지 */
 const isSchemaUnsupported = (e: unknown) => e instanceof ApiError && e.status === 400
   && /response_?schema|response_?mime|json mode|propertyOrdering|structured output|mime type/i.test(e.message);
 
-export async function callAI(provider: ProviderId, model: string, apiKey: string, systemPrompt: string, userContent: string, audioWavBase64?: string, json = false): Promise<string> {
+export async function callAI(provider: ProviderId, model: string, apiKey: string, systemPrompt: string, userContent: string, audioWavBase64?: string, json = false, multi = false): Promise<string> {
   if (!apiKey) throw new Error('API Key가 없습니다');
   switch (provider) {
     case 'gemini': {
@@ -286,7 +351,7 @@ export async function callAI(provider: ProviderId, model: string, apiKey: string
         generationConfig: {
           ...GEN, maxOutputTokens: json ? 2560 : 768,   // 생각(thinking) 토큰 + JSON 여유
           ...(mode !== 'text' ? { responseMimeType: 'application/json' } : {}),
-          ...(mode === 'schema' ? { responseSchema: ADVICE_SCHEMA } : {}),
+          ...(mode === 'schema' ? { responseSchema: multi ? MULTI_SCHEMA : ADVICE_SCHEMA } : {}),
         },
       });
       let j: any;
@@ -307,15 +372,16 @@ export async function callAI(provider: ProviderId, model: string, apiKey: string
       const url = 'https://api.openai.com/v1/chat/completions', h = { Authorization: `Bearer ${apiKey}` };
       const messages = [{ role: 'system', content: systemPrompt }, { role: 'user', content: userContent }];
       const reasoning = /^(gpt-([5-9]|\d{2})|o\d)/i.test(model);
+      const fmt = json ? { response_format: { type: 'json_object' } } : {};   // JSON 응답 강제 (멀티트랙 등)
       const body = reasoning
-        ? { model, messages, max_completion_tokens: 4000, reasoning_effort: 'low' }
-        : { model, messages, temperature: GEN.temperature, top_p: GEN.topP, max_tokens: 800 };
+        ? { model, messages, max_completion_tokens: 4000, reasoning_effort: 'low', ...fmt }
+        : { model, messages, temperature: GEN.temperature, top_p: GEN.topP, max_tokens: json ? 1500 : 800, ...fmt };
       let j: any;
       try { j = await post(url, h, body, TEXT_TIMEOUT_MS); }
       catch (e) {
         // 모델이 특정 파라미터를 받지 않으면(400) 최소 본문으로 한 번 더
         if (!(e instanceof ApiError && e.status === 400 && /unsupported|not supported|unrecognized|unknown parameter|invalid_request/i.test(e.message))) throw e;
-        j = await post(url, h, { model, messages, max_completion_tokens: 4000 }, TEXT_TIMEOUT_MS);
+        j = await post(url, h, { model, messages, max_completion_tokens: 4000, ...fmt }, TEXT_TIMEOUT_MS);
       }
       const c = j.choices?.[0]?.message?.content;
       return typeof c === 'string' ? c : Array.isArray(c) ? c.map((p: any) => p.text ?? '').join('') : '';
@@ -353,6 +419,8 @@ export interface ParsedReply {
   details: AdviceDetail[];
   /** 믹스 완성도 점검 (항목: 양호|개선 — 근거) */
   checklist: string[];
+  /** 🎛️ 멀티트랙: 편성 예측 */
+  ensemble?: string;
 }
 export interface AdviceDetail { text: string; detail: string; rejected: boolean }
 
@@ -368,8 +436,9 @@ function parseGenre(cat: string, inst?: string): Genre {
  * 응답 파싱: 첫 줄 `GENRE:장르[|악기]`, 이어서 `NONE` 또는 조언 최대 4줄
  * 조언 형식: `[대상악기] 항목:조치` — 항목은 Level/EQ/Comp 뿐 아니라 HPF/LPF/Reverb/Delay/De-Esser/Gate/DynEQ/Pan… 모두 허용
  */
-export function parseReply(raw: string): ParsedReply {
-  const js = parseJsonReply(raw);
+/** strictTargets: 🎛️ 멀티트랙 — 조언 대상은 이 트랙 이름(또는 [마스터])만 허용 (악기 계열 유추 없이) */
+export function parseReply(raw: string, extraSources: string[] = [], strictTargets?: string[]): ParsedReply {
+  const js = parseJsonReply(raw, extraSources, strictTargets);
   if (js) return js;
   let genre: Genre | null = null;
   const advice: Candidate[] = [];
@@ -426,7 +495,15 @@ export function sourceAllowed(target: string, sources: string[]): boolean {
   });
 }
 
-function parseJsonReply(raw: string): ParsedReply | null {
+/** 트랙 이름과 정확히(띄어쓰기·대소문자 무시) 같거나, 이름에 [대상]이 포함/포함되는 경우만 */
+export function trackAllowed(target: string, names: string[]): boolean {
+  const t = compact(target);
+  if (!t) return false;
+  if (MASTER_RE.test(t)) return true;
+  return names.some(n => { const c = compact(n); return !!c && (c === t || (t.length >= 2 && c.includes(t)) || (c.length >= 2 && t.includes(c))); });
+}
+
+function parseJsonReply(raw: string, extraSources: string[] = [], strictTargets?: string[]): ParsedReply | null {
   const txt = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
   const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
   if (a < 0 || b <= a) return null;
@@ -453,13 +530,15 @@ function parseJsonReply(raw: string): ParsedReply | null {
     if (!n) return;
     const text = clampText(`[${n.inst}] ${n.item}:${n.action}`);
     const detail = web.length === hud.length ? web[i] : '';
-    if (!sourceAllowed(n.inst, sources)) { rejected.push(text); details.push({ text, detail, rejected: true }); return; }   // 들리지 않은 악기 → 버림
+    const ok = strictTargets ? trackAllowed(n.inst, strictTargets) : sourceAllowed(n.inst, [...sources, ...extraSources]);
+    if (!ok) { rejected.push(text); details.push({ text, detail, rejected: true }); return; }   // 들리지 않은 악기 → 버림
     if (advice.length < 4 && !advice.some(x => x.tag === text)) { advice.push({ tag: text, text }); details.push({ text, detail, rejected: false }); }
   });
   if (web.length !== hud.length) web.forEach(d => details.push({ text: '', detail: d, rejected: false }));   // 짝이 안 맞으면 상세 설명만 따로
   const none = advice.length === 0 && rejected.length === 0;
   const checklist = arr(o.mix_checklist).map(x => String(x).trim()).filter(Boolean).slice(0, 12);
-  return { genre, advice, none, heard: { reasoning, sources }, mixStatus: none && !mixStatus ? 'GOOD_BALANCE' : mixStatus, rejected, details, checklist };
+  const ensemble = typeof o.ensemble_prediction === 'string' ? o.ensemble_prediction.trim() : undefined;
+  return { genre, advice, none, heard: { reasoning, sources }, mixStatus: none && !mixStatus ? 'GOOD_BALANCE' : mixStatus, rejected, details, checklist, ensemble };
 }
 
 // ───────── Google AI Studio 모델 목록 (models.list) ─────────

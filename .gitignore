@@ -16,3 +16,10 @@ captures/
 web/node_modules
 web/dist
 app/src/main/assets/www
+
+# PC 프로그램 빌드 산출물
+pc/web/
+pc/build/
+pc/dist/
+pc/__pycache__/
+*.spec

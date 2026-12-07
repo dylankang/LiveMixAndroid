@@ -172,3 +172,15 @@ dialog#settings::backdrop { background:rgba(0,0,0,.7); }
 .keys { display:grid; gap:8px; margin:6px 0; }
 .keystate { font-weight:400; font-size:11px; margin-left:6px; }
 .keystate.ok { color:#9be7b4; } .keystate.no { color:#8a97a3; }
+
+.mt { border:1px solid #2c4a6e; border-radius:10px; padding:10px; margin:8px 0; background:#0b1520; display:grid; gap:8px; }
+.mt[hidden] { display:none; }
+.mt-head, .mt-row { display:grid; grid-template-columns:28px 64px 1fr minmax(90px,30%); gap:6px; align-items:center; }
+.mt-head { font-size:11px; color:#8aa4bf; }
+.mt-tracks { display:grid; gap:4px; max-height:420px; overflow-y:auto; }
+.mt-row input { width:100%; box-sizing:border-box; }
+.mt-row .idx { color:#8aa4bf; font-size:12px; text-align:right; }
+.mt-meter { position:relative; height:14px; background:#13202e; border-radius:4px; overflow:hidden; }
+.mt-meter i { position:absolute; left:0; top:0; bottom:0; width:0; background:linear-gradient(90deg,#2e7d4f,#4cd07d 70%,#e8c547 88%,#e0563c); }
+.mt-meter b { position:absolute; right:4px; top:0; font-size:10px; line-height:14px; color:#dfe9f3; font-weight:400; }
+.mt-row.clip .mt-meter { outline:1px solid #e0563c; }

@@ -1,10 +1,11 @@
 import { PipMonitor, pipSupported } from './pip';
 import { AudioEngine, type BandStat, listInputs, listOutputs, realDevices, outputSelectSupported, requestMicPermission, DEFAULT_INPUT_ID, TRIM, GATE } from './audio';
 import { AdviceManager, COOLDOWN_DEFAULT, type CooldownScope } from './advice';
-import { callAI, parseReply, buildSystemPrompt, setUploadMbps, timeoutFor, SENS_LABEL, SENS_MAX, type Sensitivity, isQuotaError, isAuthError, isModelError, supportsAudio, listModels, type Genre, type RemoteModel, type ParsedReply } from './ai';
+import { callAI, parseReply, buildSystemPrompt, buildMultiPrompt, setUploadMbps, timeoutFor, SENS_LABEL, SENS_MAX, type Sensitivity, isQuotaError, isAuthError, isModelError, supportsAudio, listModels, type Genre, type RemoteModel, type ParsedReply } from './ai';
 import { analyzeClip, encodeWav, clipRmsDb, CLIP_LEN, WAV_RATES, wavLabel, wavWireBytes, type WavFormat } from './clip';
 import { evaluateBalance } from './balance';
 import { qrSvg } from './qrcode';
+import { bridge, BRIDGE_ID, BRIDGE_LABEL, isPcMode, summarize, type MtConfig } from './bridge';
 import { NATIVE_MEDIA_ID, NATIVE_MEDIA_LABEL, NATIVE_IN_PREFIX, nativeMediaSupported, nativeInputs, nativeInputLabel, isApp, nat } from './native';
 import { fbParamsFor } from './config';
 import { Glasses } from './glasses';
@@ -568,8 +569,11 @@ function fillInputs(devs: MediaDeviceInfo[]) {
     real.forEach((d, i) => addOpt(deviceSel, d.deviceId, d.label || `입력 ${i + 1}`, d.label || ''));
   }
   if (!deviceSel.options.length && devs.some(d => d.deviceId === 'default')) addOpt(deviceSel, DEFAULT_INPUT_ID, isMobile ? SYSTEM_IN_LABEL : '🎙️ 시스템 기본 입력');
+  if (bridge().connected || isPcMode()) addBridgeOption();
   if (!deviceSel.options.length) { addOpt(deviceSel, '', '🔄 [장치 찾기]를 눌러 입력 장치 목록을 불러오세요'); deviceSel.value = ''; return; }
   pick(deviceSel, savedIn, deviceSel.options[0].value);
+  if (isPcMode() && !savedIn.device) deviceSel.value = BRIDGE_ID;   // PC 프로그램 창: 기본은 멀티트랙
+  paintMtBox();
 }
 /**
  * 출력 목록: [없음(기본)] + 실제 출력 장치.
@@ -593,6 +597,7 @@ async function refreshDevices(askPermission = false) {
   paintMonitor();
 }
 findBtn.onclick = async () => {
+  bridge().connect(isPcMode());   // PC 프로그램(멀티트랙)이 켜져 있으면 함께 찾기
   const old = findBtn.textContent;
   findBtn.disabled = true; findBtn.textContent = '찾는 중…';
   try {
@@ -606,11 +611,125 @@ findBtn.onclick = async () => {
 };
 deviceSel.onchange = async () => {
   savedIn = saveSel(deviceSel, 'lm.input');
+  paintMtBox();
   if (!running || !deviceSel.value) return;
   try { await startAudio(); clearError(); }
   catch (e) { showError(describeError(e)); await stop(); }
 };
 try { navigator.mediaDevices?.addEventListener?.('devicechange', () => { refreshDevices().catch(() => {}); }); } catch { /* ignore */ }
+
+// ───────── 🎛️ PC 멀티트랙 (LiveMixPC.exe · ASIO/WDM) ─────────
+const mtBox = $('mtBox'), mtDev = $<HTMLSelectElement>('mtDevice'), mtCount = $<HTMLInputElement>('mtCount');
+const mtRate = $<HTMLSelectElement>('mtRate'), mtTap = $<HTMLSelectElement>('mtTap'), mtMix = $<HTMLSelectElement>('mtMix'), mtTracksEl = $('mtTracks');
+const MT_HINTS = ['킥', '스네어', '하이햇', '탐1', '탐2', '플로어탐', '오버헤드 L', '오버헤드 R', '베이스', '일렉기타1', '일렉기타2', '어쿠스틱기타', '건반', '신스', '메인보컬', '코러스1', '코러스2', '코러스3'];
+const DEMO_NAMES = ['킥', '스네어', '하이햇', '베이스', '일렉기타', '건반', '메인보컬', '코러스'];
+let mt: MtConfig = (() => {
+  try { const v = JSON.parse(ls.get('lm.mt', '')); if (v && Array.isArray(v.tracks)) return v; } catch { /* 기본값 */ }
+  return { device: '', rate: 0, tracks: Array.from({ length: 8 }, (_, i) => ({ ch: i + 1, name: '' })), mix: null, tap: 'post' };
+})();
+const saveMt = () => ls.set('lm.mt', JSON.stringify(mt));
+const mtSelected = () => deviceSel.value === BRIDGE_ID;
+const mtDevInfo = () => bridge().hello?.devices.find(d => String(d.id) === mt.device);
+const trackName = (i: number) => mt.tracks[i].name.trim() || `Ch${mt.tracks[i].ch}`;
+/** 시작할 때 보낼 설정 (이름이 빈 트랙은 Ch 번호로) */
+const mtForStart = (): MtConfig => ({ ...mt, tracks: mt.tracks.map((t, i) => ({ ch: t.ch, name: trackName(i) })) });
+function paintMtBox() { mtBox.hidden = !mtSelected(); }
+/** 멀티트랙 항목: PC 프로그램 창이면 맨 위(기본 선택), 웹에서는 맨 아래에 추가만 (기존 선택 유지) */
+function addBridgeOption() {
+  if (deviceSel.querySelector(`option[value="${BRIDGE_ID}"]`)) return;
+  const prev = deviceSel.value;
+  const o = document.createElement('option'); o.value = BRIDGE_ID; o.textContent = BRIDGE_LABEL;
+  if (isPcMode()) deviceSel.insertBefore(o, deviceSel.firstChild); else deviceSel.appendChild(o);
+  if (!isPcMode() && prev) deviceSel.value = prev;
+}
+function paintMtState() {
+  const b = bridge(), h = b.hello, el = $('mtState');
+  if (b.connected && h) {
+    el.textContent = `🟢 PC 프로그램 연결됨 · ${h.app} v${h.version} · ASIO ${h.asio ? '사용 가능' : '없음 (ASIO 드라이버 미설치 → WDM/MME 장치만)'}`
+      + (h.sdError ? ` · ⚠ 오디오 라이브러리 오류: ${h.sdError}` : '') + (b.started ? ` · ▶ ${b.started.device} ${b.started.rate}Hz 트랙 ${b.started.channels}개` : '');
+  } else {
+    el.textContent = isPcMode() ? '🔴 PC 프로그램과 연결 중… (LiveMixPC 창이 꺼졌다면 다시 실행하세요)'
+      : '🔴 PC 프로그램(LiveMixPC.exe)을 실행하면 ASIO/WDM 멀티트랙을 받을 수 있습니다 — 실행 후 [🔄 장치 찾기]';
+  }
+}
+function fillMtDevices() {
+  const devs = bridge().hello?.devices ?? [];
+  mtDev.innerHTML = '';
+  for (const d of devs) addOpt(mtDev, String(d.id), `[${d.api}] ${d.name} · 입력 ${d.maxIn}ch · ${d.rate}Hz`);
+  if (!devs.length) { addOpt(mtDev, '', '(PC 프로그램 연결 후 표시)'); return; }
+  if (!devs.some(d => String(d.id) === mt.device)) { mt.device = String(devs[0].id); saveMt(); }
+  mtDev.value = mt.device;
+  fillMix();
+}
+function fillMix() {
+  const max = mtDevInfo()?.maxIn ?? 64;
+  mtMix.innerHTML = '';
+  addOpt(mtMix, '', '트랙 합산 (모든 트랙)');
+  for (let c = 1; c + 1 <= max && c <= 63; c += 2) addOpt(mtMix, `${c},${c + 1}`, `Ch ${c}/${c + 1} 메인 L/R`);
+  mtMix.value = mt.mix ? mt.mix.join(',') : '';
+}
+const meterEls: { bar: HTMLElement; txt: HTMLElement; row: HTMLElement }[] = [];
+function renderTracks() {
+  mtCount.value = String(mt.tracks.length);
+  mtRate.value = String(mt.rate || 0);
+  mtTap.value = mt.tap;
+  mtTracksEl.innerHTML = '';
+  meterEls.length = 0;
+  const max = mtDevInfo()?.maxIn ?? 64;
+  mt.tracks.forEach((t, i) => {
+    const row = document.createElement('div'); row.className = 'mt-row';
+    const idx = document.createElement('span'); idx.className = 'idx'; idx.textContent = String(i + 1);
+    const ch = document.createElement('input'); ch.type = 'number'; ch.min = '1'; ch.max = String(max); ch.value = String(t.ch); ch.title = '오디오 인터페이스 입력 채널 번호';
+    ch.onchange = () => { t.ch = Math.max(1, Math.min(max, parseInt(ch.value, 10) || 1)); ch.value = String(t.ch); saveMt(); };
+    const nm = document.createElement('input'); nm.type = 'text'; nm.value = t.name; nm.placeholder = MT_HINTS[i] ? `예: ${MT_HINTS[i]}` : '악기 이름'; nm.maxLength = 20;
+    nm.oninput = () => { t.name = nm.value; saveMt(); };
+    const meter = document.createElement('div'); meter.className = 'mt-meter';
+    const bar = document.createElement('i'), txt = document.createElement('b'); txt.textContent = '-∞';
+    meter.append(bar, txt);
+    row.append(idx, ch, nm, meter);
+    mtTracksEl.appendChild(row);
+    meterEls.push({ bar, txt, row });
+  });
+}
+mtCount.onchange = () => {
+  const n = Math.max(1, Math.min(64, parseInt(mtCount.value, 10) || 1));
+  while (mt.tracks.length < n) mt.tracks.push({ ch: (mt.tracks[mt.tracks.length - 1]?.ch ?? 0) + 1, name: '' });
+  mt.tracks.length = n;
+  saveMt(); renderTracks();
+};
+mtRate.onchange = () => { mt.rate = parseInt(mtRate.value, 10) || 0; saveMt(); };
+mtTap.onchange = () => { mt.tap = mtTap.value === 'pre' ? 'pre' : 'post'; saveMt(); };
+mtMix.onchange = () => { mt.mix = mtMix.value ? (mtMix.value.split(',').map(Number) as [number, number]) : null; saveMt(); };
+mtDev.onchange = () => {
+  mt.device = mtDev.value;
+  // 데모 입력을 처음 고르면 트랙 이름을 데모 편성으로 채워 줌
+  if (mt.device === 'demo' && mt.tracks.every(t => !t.name.trim())) mt.tracks = DEMO_NAMES.map((name, i) => ({ ch: i + 1, name }));
+  saveMt(); fillMix(); renderTracks();
+};
+$('mtRefresh').onclick = () => { bridge().connect(isPcMode()); void bridge().refresh(); };
+bridge().onLevels(() => {
+  const { rms, peak } = bridge().levels;
+  meterEls.forEach((m, i) => {
+    const r = rms[i] ?? -120;
+    m.bar.style.width = `${Math.max(0, Math.min(100, (r + 60) / 60 * 100))}%`;
+    m.txt.textContent = r <= -90 ? '-∞' : `${Math.round(r)}`;
+    m.row.classList.toggle('clip', (peak[i] ?? -120) >= -0.3);
+  });
+});
+let bridgeWasConnected = false;
+bridge().on(() => {
+  paintMtState();
+  const c = bridge().connected;
+  if (c && !deviceSel.querySelector(`option[value="${BRIDGE_ID}"]`)) {
+    addBridgeOption();
+    if (isPcMode() && (!savedIn.device || savedIn.device === BRIDGE_ID)) deviceSel.value = BRIDGE_ID;
+  }
+  if (c !== bridgeWasConnected || bridge().hello) { fillMtDevices(); if (!running) renderTracks(); }
+  bridgeWasConnected = c;
+  paintMtBox();
+});
+renderTracks(); paintMtState(); paintMtBox();
+bridge().connect(isPcMode());   // PC 프로그램 창이면 계속 연결 유지, 웹이면 한 번만 시도
 paintMonitor();
 refreshDevices().catch(() => {});
 
@@ -761,11 +880,11 @@ async function startAudio() {
   engine.setAutoTrim(trimSaved());
   applyGate();
   // 목록이 아직 없으면(권한 전) 권한을 받아 Windows 장치 목록을 먼저 불러온다
-  if (!deviceSel.value || (!haveLabels && !deviceSel.value.startsWith('native'))) await refreshDevices(true);
+  if (!deviceSel.value || (!haveLabels && !deviceSel.value.startsWith('native') && deviceSel.value !== BRIDGE_ID)) await refreshDevices(true);
   if (!deviceSel.value) throw Object.assign(new Error('Windows 에 인식된 오디오 입력 장치가 없습니다'), { name: 'NotFoundError' });
   savedIn = saveSel(deviceSel, 'lm.input');
   if (outputSel.value) savedOut = saveSel(outputSel, 'lm.output');
-  await engine.start({ deviceId: deviceSel.value, outputId: outputId(), monitor: monitorActive(), monitorGain: monitorPct / 100 });
+  await engine.start({ deviceId: deviceSel.value, outputId: outputId(), monitor: monitorActive(), monitorGain: monitorPct / 100, mt: mtForStart() });
   await refreshDevices().catch(() => {});   // 권한 승인 직후: 실제 장치 이름으로 목록 갱신
   paintMonitor();
 
@@ -1143,12 +1262,14 @@ async function analyze() {
         activeIdx++; paintModelState();
         continue;
       }
-      const w = supportsAudio(cur.provider) ? await getWav() : null;
+      const mtOn = engine.bridgeMode;   // 🎛️ 멀티트랙: 오디오(WAV) 없이 트랙 수치만
+      const w = !mtOn && supportsAudio(cur.provider) ? await getWav() : null;
       hasAudio = !!w;
-      const ex = hasAudio ? { ...extra, audio: { seconds: w!.seconds, sampleRate: wavFmt.rate, channels: wavFmt.channels, bitDepth: 16, gainDb: w!.gainDb } } : extra;
-      const sys = buildSystemPrompt(level, hasAudio, { label: wavLabel(wavFmt), stereo: wavFmt.channels === 2 });
+      const ex: Record<string, unknown> = hasAudio ? { ...extra, audio: { seconds: w!.seconds, sampleRate: wavFmt.rate, channels: wavFmt.channels, bitDepth: 16, gainDb: w!.gainDb } } : extra;
+      const sys = mtOn ? buildMultiPrompt(level, mt.tap) : buildSystemPrompt(level, hasAudio, { label: wavLabel(wavFmt), stereo: wavFmt.channels === 2 });
+      if (mtOn) ex.multitrack = { tap: mt.tap, ...summarize(windowSec, mtForStart().tracks) };
       const user = `${hasAudio ? `첨부 오디오: 최근 ${w!.seconds}초 실제 소리 (${wavLabel(wavFmt)} 16-bit WAV · ${wavFmt.channels === 2 ? 'L/R 독립' : 'L+R 합산'} · 피크 -1dBFS 정규화 ${w!.gainDb >= 0 ? '+' : ''}${w!.gainDb}dB · 텍스트 dB 수치는 원본).\n` : ''}최근 ${windowSec}초 분석 데이터(JSON):\n${JSON.stringify({ ...payload, ...ex })}`;
-      try { raw = await callAI(cur.provider, cur.model, key, sys, user, w?.base64, hasAudio); break; }   // Gemini + 오디오면 JSON 응답
+      try { raw = await callAI(cur.provider, cur.model, key, sys, user, w?.base64, hasAudio || mtOn, mtOn); break; }   // Gemini + 오디오면 JSON 응답
       catch (e) {
         const quota = isQuotaError(e), auth = isAuthError(e), noModel = isModelError(e);
         if (!quota && !auth && !noModel) throw e;
@@ -1161,7 +1282,8 @@ async function analyze() {
         if (!running) return;
       }
     }
-    const res = parseReply(raw);
+    const res = engine.bridgeMode ? parseReply(raw, [], mtForStart().tracks.map(t => t.name)) : parseReply(raw);
+    if (res.ensemble) $('mtEnsemble').textContent = `🎼 편성 예측: ${res.ensemble}`;
     paintHeard(res, hasAudio);
     if (res.genre) { acceptGenre(res.genre); genreAt = Date.now(); paintGenre(); sender.update({ genre: badgeForSend(), genreAt }); }
     // ✅ 믹스 양호(조언 없음): 남아 있던 조언을 지우고 HUD 첫 줄에 [믹스양호] 표시

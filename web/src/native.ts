@@ -90,11 +90,23 @@ class LmPcm extends AudioWorkletProcessor {
 }
 registerProcessor('lm-pcm', LmPcm);`;
 
-/** 네이티브 PCM 을 받는 소스 노드 (출력 2채널) */
-export async function createNativePcmNode(ctx: AudioContext): Promise<AudioWorkletNode> {
+/** 밖에서 넣어 주는 PCM 을 오디오 그래프로 내보내는 소스 노드 (출력 2채널) — 앱 네이티브 캡처 · PC 멀티트랙 프로그램 공용 */
+export async function createPcmSourceNode(ctx: AudioContext): Promise<AudioWorkletNode> {
   const url = URL.createObjectURL(new Blob([PCM_SRC], { type: 'text/javascript' }));
   try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
-  const node = new AudioWorkletNode(ctx, 'lm-pcm', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+  return new AudioWorkletNode(ctx, 'lm-pcm', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+}
+/** 16-bit 스테레오 인터리브(L,R) PCM 을 소스 노드에 넣기 */
+export function pushPcmInt16(node: AudioWorkletNode, buf: ArrayBuffer) {
+  const v = new Int16Array(buf, 0, buf.byteLength >> 1), n = v.length >> 1;
+  const l = new Float32Array(n), r = new Float32Array(n);
+  for (let i = 0, p = 0; i < n; i++, p += 2) { l[i] = v[p] / 32768; r[i] = v[p + 1] / 32768; }
+  node.port.postMessage({ l, r }, [l.buffer, r.buffer]);
+}
+
+/** 네이티브 PCM 을 받는 소스 노드 (출력 2채널) */
+export async function createNativePcmNode(ctx: AudioContext): Promise<AudioWorkletNode> {
+  const node = await createPcmSourceNode(ctx);
   (window as any).__lmPcm = (b64: string) => {
     try {
       const bin = atob(b64), n = bin.length >> 2;

@@ -51,6 +51,28 @@
           <button id="findBtn" type="button">🔄 장치 찾기</button>
         </div>
       </label>
+      <!-- 🎛️ PC 멀티트랙 (LiveMixPC.exe 가 ASIO/WDM 으로 받아 트랙별 분석) -->
+      <div id="mtBox" class="mt" hidden>
+        <div id="mtState" class="hint"></div>
+        <label class="devlabel">멀티트랙 오디오 장치 <small>ASIO 우선</small>
+          <div class="devrow">
+            <select id="mtDevice" aria-label="멀티트랙 오디오 장치"></select>
+            <button id="mtRefresh" type="button">🔄</button>
+          </div>
+        </label>
+        <div class="row">
+          <label>트랙 수 <input id="mtCount" type="number" min="1" max="64" step="1" inputmode="numeric" /></label>
+          <label>샘플레이트 <select id="mtRate"><option value="0">장치 기본</option><option value="44100">44.1kHz</option><option value="48000">48kHz</option><option value="96000">96kHz</option></select></label>
+        </div>
+        <div class="row">
+          <label>트랙 신호 위치 <select id="mtTap"><option value="post">포스트페이더 (페이더 반영 · 밸런스 조언)</option><option value="pre">프리페이더 (게인 직후 · 게인·톤 조언)</option></select></label>
+          <label>모니터/게이트용 소리 <select id="mtMix"></select></label>
+        </div>
+        <div class="mt-head"><span>#</span><span>입력 Ch</span><span>트랙 이름 (악기)</span><span>레벨</span></div>
+        <div id="mtTracks" class="mt-tracks"></div>
+        <div id="mtEnsemble" class="hint"></div>
+        <div class="hint">트랙별 분석 수치(텍스트)만 AI 로 보냅니다 — 오디오(WAV)는 보내지 않아 데이터·비용이 거의 들지 않습니다. 콘솔 다이렉트 아웃을 포스트페이더로 두면 레벨 밸런스(묻힌 트랙) 조언이 정확해집니다.</div>
+      </div>
       <label class="devlabel">출력 장치
         <select id="outputDev" aria-label="오디오 출력 장치"></select>
       </label>

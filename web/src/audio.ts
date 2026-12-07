@@ -1,5 +1,7 @@
 import { BANDS, FB, fbParamsFor } from './config';
 import { ClipRing } from './clip';
+import { BRIDGE_ID, bridge, type MtConfig } from './bridge';
+import { createPcmSourceNode } from './native';
 import { NATIVE_MEDIA_ID, NATIVE_MEDIA_LABEL, NATIVE_IN_PREFIX, startNativeMedia, startNativeInput, stopNativeMedia, createNativePcmNode, detachNativePcm, onNativeEvent } from './native';
 
 /** 드롭다운 기본값: deviceId 지정 없이 OS 기본 입력(연결된 USB 인터페이스 우선)을 연다 */
@@ -285,6 +287,9 @@ export class AudioEngine {
   private aboveCount = 0;
   onIdleChange: (idle: boolean) => void = () => {};
   onEnded: () => void = () => {};     // 입력 장치가 분리되는 등 트랙이 끝났을 때
+  /** 🎛️ PC 멀티트랙 프로그램 입력을 쓰는 중인지 */
+  bridgeMode = false;
+  private bridgeOff?: () => void;
   /** 📱 앱의 휴대폰 미디어 출력 캡처를 쓰는 중인지 */
   nativeMedia = false;
   private nativeOff?: () => void;
@@ -308,7 +313,7 @@ export class AudioEngine {
    *  getUserMedia(EC/NS/AGC OFF · Ch 1-2 · 3단계 Fallback) → L/R → 분석 경로(Auto-Trim · L/R 미터 · 6밴드 · FFT · 지표)
    *  모니터링 ON 이면 같은 L/R 원음을 선택한 출력 장치로 내보낸다.
    */
-  async start(opt: { deviceId?: string; outputId?: string; monitor?: boolean; monitorGain?: number }) {
+  async start(opt: { deviceId?: string; outputId?: string; monitor?: boolean; monitorGain?: number; mt?: MtConfig }) {
     await this.stop();
     this.route = { l: 0, r: 1 };
     this.outputId = opt.outputId ?? '';
@@ -316,7 +321,21 @@ export class AudioEngine {
     if (typeof opt.monitorGain === 'number') this.monitorGain = opt.monitorGain;
     let ctx: AudioContext;
     let input: AudioNode;
-    if (opt.deviceId === NATIVE_MEDIA_ID || opt.deviceId?.startsWith(NATIVE_IN_PREFIX)) {
+    if (opt.deviceId === BRIDGE_ID) {
+      // 🎛️ PC 멀티트랙 프로그램: 트랙 분석은 프로그램이 하고, 여기는 모니터(트랙 합/메인 L/R) 스테레오만 받아 게이트·장르·템포 분석
+      if (!opt.mt || !opt.mt.tracks.length) throw new Error('멀티트랙 설정(트랙 수·채널)을 먼저 하세요');
+      const fmt = await bridge().start(opt.mt);
+      this.bridgeMode = true;
+      this.bridgeOff = bridge().on(() => { if (this.running && !bridge().connected) this.onEnded(); });   // PC 프로그램이 꺼지면 정지
+      try { ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: fmt.rate }); }
+      catch { ctx = new AudioContext({ latencyHint: 'interactive' }); }
+      const node = await createPcmSourceNode(ctx);
+      bridge().attach(node);
+      input = node;
+      this.deviceChannels = 2;
+      this.usbPicked = false;
+      this.openInfo = { step: 1, label: `🎛️ ${fmt.device} [${fmt.api}] · 트랙 ${fmt.channels}개`, settings: { sampleRate: fmt.rate, channelCount: 2 } as MediaTrackSettings, usb: false };
+    } else if (opt.deviceId === NATIVE_MEDIA_ID || opt.deviceId?.startsWith(NATIVE_IN_PREFIX)) {
       // 📱 앱 전용: (1) 휴대폰에서 재생 중인 미디어를 볼륨 전단에서 캡처 · (2) USB 인터페이스 등 입력을 AudioRecord 로 직접 스테레오 캡처
       const isMedia = opt.deviceId === NATIVE_MEDIA_ID;
       const fmt = isMedia ? await startNativeMedia() : await startNativeInput(parseInt(opt.deviceId!.slice(NATIVE_IN_PREFIX.length), 10));
@@ -451,6 +470,7 @@ export class AudioEngine {
     if (this.monEl) { try { this.monEl.pause(); this.monEl.srcObject = null; this.monEl.remove(); } catch { /* ignore */ } }
     this.monEl = undefined; this.monDest = undefined; this.mon = undefined;
     this.stream?.getTracks().forEach(t => t.stop());
+    if (this.bridgeMode) { this.bridgeOff?.(); this.bridgeOff = undefined; bridge().attach(null); bridge().stop(); this.bridgeMode = false; }
     if (this.nativeMedia) { stopNativeMedia(); detachNativePcm(); this.nativeOff?.(); this.nativeOff = undefined; this.nativeMedia = false; }
     await this.ctx?.close().catch(() => {});
     this.ctx = undefined; this.stream = undefined; this.src = undefined; this.bandAn = [];
